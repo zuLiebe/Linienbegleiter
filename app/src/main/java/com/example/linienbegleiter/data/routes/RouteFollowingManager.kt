@@ -62,7 +62,7 @@ class RouteFollowingManager(
                 "Для следования нужно минимум две точки пути."
             }
             route = loadedRoute
-            lastProgressMeters = 0.0
+            lastProgressMeters = -1.0
             consecutiveOffRouteCount = 0
             consecutiveOnRouteCount = 0
             isCurrentlyOffRoute = false
@@ -81,7 +81,7 @@ class RouteFollowingManager(
                     loadedRoute.stops,
                     latitude = loadedRoute.points.first().latitude,
                     longitude = loadedRoute.points.first().longitude,
-                    previousProgressMeters = 0.0
+                    previousProgressMeters = -1.0
                 )
             )
         }
@@ -96,7 +96,7 @@ class RouteFollowingManager(
     fun stopFollowing() {
         locationProvider.stop()
         route = null
-        lastProgressMeters = 0.0
+        lastProgressMeters = -1.0
         consecutiveOffRouteCount = 0
         consecutiveOnRouteCount = 0
         isCurrentlyOffRoute = false
@@ -107,7 +107,7 @@ class RouteFollowingManager(
     fun reportError(message: String) {
         locationProvider.stop()
         route = null
-        lastProgressMeters = 0.0
+        lastProgressMeters = -1.0
         consecutiveOffRouteCount = 0
         consecutiveOnRouteCount = 0
         isCurrentlyOffRoute = false
@@ -238,8 +238,10 @@ class RouteFollowingManager(
 
                 val totalDist = snapshot?.totalDistanceMeters ?: 0.0
                 val progDist = snapshot?.progressMeters ?: 0.0
+                val minProgressRatioRequired = if (totalDist > 300.0) 0.70 else 0.40
                 val isArrived = totalDist > 0.0 &&
-                    (totalDist - progDist <= 50.0 || (snapshot?.nextStop == null && snapshot?.previousStop != null))
+                    progDist >= (totalDist * minProgressRatioRequired) &&
+                    (totalDist - progDist <= 40.0)
 
                 val suggestions = if (isArrived && !oldState.isArrivedAtDestination) {
                     buildNextRouteSuggestions(loadedRoute, oldState.source)
@@ -407,19 +409,24 @@ internal object RouteProgressCalculator {
             it.cumulativeStartMeters + it.lengthMeters
         } ?: 0.0
         val projections = segments.mapNotNull { project(latitude, longitude, points, it) }
-        val nearbyCandidates = projections.filter {
-            it.routeMeters >= (previousProgressMeters - BACKTRACK_WINDOW_METERS).coerceAtLeast(0.0) &&
-                it.routeMeters <= previousProgressMeters + LOOKAHEAD_WINDOW_METERS
+        val isInitialSnap = previousProgressMeters < 0.0
+        val nearbyCandidates = if (isInitialSnap) {
+            projections
+        } else {
+            projections.filter {
+                it.routeMeters >= (previousProgressMeters - BACKTRACK_WINDOW_METERS).coerceAtLeast(0.0) &&
+                    it.routeMeters <= previousProgressMeters + LOOKAHEAD_WINDOW_METERS
+            }
         }
         val closest = (nearbyCandidates.ifEmpty { projections })
             .minByOrNull(Projection::deviationMeters)
         val acceptedProgress = closest?.takeIf {
             it.deviationMeters <= MAX_ADVANCE_DISTANCE_METERS
         }?.routeMeters
-        val progress = if (acceptedProgress == null) {
-            previousProgressMeters.coerceIn(0.0, totalDistance)
-        } else {
-            maxOf(previousProgressMeters, acceptedProgress).coerceIn(0.0, totalDistance)
+        val progress = when {
+            acceptedProgress == null -> previousProgressMeters.coerceIn(0.0, totalDistance)
+            isInitialSnap -> acceptedProgress.coerceIn(0.0, totalDistance)
+            else -> maxOf(previousProgressMeters, acceptedProgress).coerceIn(0.0, totalDistance)
         }
         val displayProjection = projectionAtDistance(points, segments, progress)
         val orderedStops = stops.map { stop ->
