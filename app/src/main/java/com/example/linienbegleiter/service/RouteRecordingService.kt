@@ -52,7 +52,14 @@ class RouteRecordingService : Service() {
         manager = RecordingManager(
             repository = repository,
             locationProvider = AndroidLocationProvider(this),
-            scope = serviceScope
+            scope = serviceScope,
+            locationConfig = com.example.linienbegleiter.data.location.LocationRequestConfig(
+                intervalMillis = 2_000L,
+                minimumDistanceMeters = 0f,
+                staleAfterMillis = 30_000L,
+                stopMaximumAgeMillis = 30_000L,
+                stopMaximumAccuracyMeters = 50f
+            )
         )
         serviceScope.launch {
             manager.recordingState.collect(::updateNotification)

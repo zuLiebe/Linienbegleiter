@@ -275,18 +275,10 @@ fun RecordingScreen(
             boundService = boundService,
             errorMessage = errorMessage ?: runtimeState.errorMessage,
             onAddStopRequested = {
-                val lastPoint = points.lastOrNull()
-                val ageMillis = lastPoint?.let {
-                    System.currentTimeMillis() - it.timestampEpochMillis
-                }
-                val freshAndAccurate = lastPoint != null &&
-                    ageMillis != null &&
-                    ageMillis in -5_000L..10_000L &&
-                    lastPoint.accuracyMeters != null &&
-                    lastPoint.accuracyMeters <= 50f
-                if (!freshAndAccurate) {
+                val hasFix = points.isNotEmpty() || runtimeState.lastSample != null
+                if (!hasFix) {
                     errorMessage =
-                        "Нет свежей GPS-точки с точностью до 50 м. Подождите сигнал GPS и попробуйте снова."
+                        "Ожидание сигнала GPS. Подождите определение координат."
                 } else {
                     stopName = ""
                     showAddStopDialog = true
@@ -422,11 +414,12 @@ fun RecordingScreen(
             title = { Text("Добавить остановку") },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Text("Координаты будут взяты из последнего точного GPS-измерения.")
+                    Text("Координаты будут взяты из текущего GPS-измерения.")
                     OutlinedTextField(
                         value = stopName,
                         onValueChange = { stopName = it },
-                        label = { Text("Название остановки") },
+                        label = { Text("Название остановки (необязательно)") },
+                        placeholder = { Text("Оставить пустым для автонумерации") },
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth()
                     )
@@ -434,7 +427,7 @@ fun RecordingScreen(
             },
             confirmButton = {
                 TextButton(
-                    enabled = stopName.isNotBlank() && boundService != null,
+                    enabled = boundService != null,
                     onClick = {
                         val service = boundService
                         if (service == null) {
@@ -454,7 +447,7 @@ fun RecordingScreen(
                         }
                     }
                 ) {
-                    Text("Сохранить")
+                    Text(if (stopName.isBlank()) "Добавить (авто)" else "Добавить")
                 }
             },
             dismissButton = {

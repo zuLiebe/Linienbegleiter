@@ -249,11 +249,14 @@ class RecordingManager(
             "Добавлять остановки можно только во время записи."
         }
         val sample = locationProvider.latestSample(locationConfig.stopMaximumAgeMillis)
+            ?: mutableState.value.lastSample
             ?: throw NoFreshLocationException()
+        val currentStopCount = mutableState.value.stopCount
+        val stopName = name.trim().ifEmpty { "Остановка ${currentStopCount + 1}" }
         val stop = repository.appendStop(
             session.id,
             RecordingStop(
-                name = name,
+                name = stopName,
                 latitude = sample.latitude,
                 longitude = sample.longitude,
                 timestampEpochMillis = sample.timestampEpochMillis
