@@ -92,12 +92,14 @@ private data class RouteFollowingPreview(
 @Composable
 fun RouteFollowingScreen(
     modifier: Modifier = Modifier,
+    mapStyleUrl: String = OPENFREEMAP_LIBERTY_STYLE,
     initialCameraPosition: CameraPosition?,
     onCameraPositionChanged: (CameraPosition) -> Unit,
     routeId: String,
     source: RouteFollowSource,
     initialDirectionId: String? = null,
-    onBack: () -> Unit
+    onBack: () -> Unit,
+    onToggleThemeMode: (() -> Unit)? = null
 ) {
     val context = LocalContext.current
     val database = remember(context) { RecordingDatabase.getInstance(context) }
@@ -527,6 +529,7 @@ fun RouteFollowingScreen(
         Box(modifier.fillMaxSize()) {
             MapScreen(
                 modifier = Modifier.fillMaxSize(),
+                mapStyleUrl = mapStyleUrl,
                 initialCameraPosition = initialCameraPosition,
                 onCameraPositionChanged = onCameraPositionChanged,
                 onBack = onBack,
@@ -545,7 +548,8 @@ fun RouteFollowingScreen(
                         userGestureToken += 1
                     }
                 },
-                showChrome = false
+                showChrome = false,
+                onToggleThemeMode = onToggleThemeMode
             )
 
             Box(

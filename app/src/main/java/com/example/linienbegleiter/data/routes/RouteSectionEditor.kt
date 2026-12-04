@@ -162,6 +162,42 @@ class RouteSectionEditSession internal constructor(
             .mapIndexed { index, point -> point.copy(sequence = index) }
     }
 
+    fun previewEnd(target: RouteCoordinate): List<EditableRoutePoint> {
+        if (!target.isValid()) return originalSectionPoints
+        val endPoint = originalSection.lastOrNull() ?: return originalSectionPoints
+        val deltaLatitude = target.latitude - endPoint.latitude
+        val rawLongitudeDelta = target.longitude - endPoint.longitude
+        val deltaLongitude = ((rawLongitudeDelta + 540.0) % 360.0) - 180.0
+        if (abs(deltaLatitude) < 1e-12 && abs(deltaLongitude) < 1e-12) {
+            return originalSectionPoints
+        }
+
+        val startDistance = selection.startDistanceMeters.coerceIn(0.0, totalDistanceMeters)
+        val endDistance = selection.endDistanceMeters.coerceIn(0.0, totalDistanceMeters)
+        val sectionLength = (endDistance - startDistance).coerceAtLeast(1e-6)
+
+        return originalSection.mapIndexed { index, point ->
+            val distance = sampleDistancesMeters[index]
+            val fraction = ((distance - startDistance) / sectionLength).coerceIn(0.0, 1.0)
+            val weight = 3.0 * fraction * fraction - 2.0 * fraction * fraction * fraction
+            val isRouteStartEndpoint = distance <= DISTANCE_EPSILON_METERS
+            val appliedWeight = if (isRouteStartEndpoint) 0.0 else weight
+            point.copy(
+                sequence = index,
+                latitude = (point.latitude + deltaLatitude * appliedWeight).coerceIn(-90.0, 90.0),
+                longitude = normalizeLongitude(point.longitude + deltaLongitude * appliedWeight)
+            )
+        }
+    }
+
+    fun commitEnd(target: RouteCoordinate): List<EditableRoutePoint> {
+        if (!target.isValid()) return originalPoints
+        val movedSection = previewEnd(target)
+        if (movedSection == originalSectionPoints) return originalPoints
+        return (pointsBeforeSection + movedSection + pointsAfterSection)
+            .mapIndexed { index, point -> point.copy(sequence = index) }
+    }
+
     /**
      * Removes the selected span and joins the remaining route at its cut boundaries.
      * Returns null when the deletion would leave fewer than two distinct route points.
@@ -246,6 +282,49 @@ fun moveRouteSection(
     target: RouteCoordinate
 ): List<EditableRoutePoint> =
     createRouteSectionEditSession(points, selection)?.commit(target) ?: points
+
+fun moveRouteSectionEnd(
+    points: List<EditableRoutePoint>,
+    selection: RouteSectionSelection,
+    target: RouteCoordinate
+): List<EditableRoutePoint> =
+    createRouteSectionEditSession(points, selection)?.commitEnd(target) ?: points
+
+/**
+ * Deforms a polyline smoothly around [touchPoint] towards [targetPoint]
+ * using a smooth cosine force-field falloff within [radiusMeters].
+ */
+fun rollElasticRouteLine(
+    points: List<EditableRoutePoint>,
+    touchPoint: RouteCoordinate,
+    targetPoint: RouteCoordinate,
+    radiusMeters: Double = 120.0
+): List<EditableRoutePoint> {
+    if (points.size < 2 || !touchPoint.isValid() || !targetPoint.isValid()) return points
+    val deltaLat = targetPoint.latitude - touchPoint.latitude
+    val rawLngDelta = targetPoint.longitude - touchPoint.longitude
+    val deltaLng = ((rawLngDelta + 540.0) % 360.0) - 180.0
+    if (abs(deltaLat) < 1e-12 && abs(deltaLng) < 1e-12) return points
+
+    val centerPoint = EditableRoutePoint(0, touchPoint.latitude, touchPoint.longitude)
+
+    return points.mapIndexed { index, point ->
+        val distToTouch = distanceMeters(point, centerPoint)
+        if (distToTouch >= radiusMeters) {
+            point
+        } else {
+            val fraction = (distToTouch / radiusMeters).coerceIn(0.0, 1.0)
+            val weight = cos((fraction * PI) / 2.0).let { it * it }
+            val isEndpoint = index == 0 || index == points.lastIndex
+            val appliedWeight = if (isEndpoint) 0.0 else weight
+            point.copy(
+                sequence = index,
+                latitude = (point.latitude + deltaLat * appliedWeight).coerceIn(-90.0, 90.0),
+                longitude = normalizeLongitude(point.longitude + deltaLng * appliedWeight)
+            )
+        }
+    }
+}
 
 /**
  * Removes a selected route span, joining the geometry at its boundaries.

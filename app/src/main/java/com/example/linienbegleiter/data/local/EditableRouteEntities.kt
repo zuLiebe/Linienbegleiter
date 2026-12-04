@@ -79,3 +79,29 @@ data class EditableRouteStopEntity(
     val latitude: Double,
     val longitude: Double
 )
+
+@Entity(
+    tableName = "editable_route_checkpoints",
+    foreignKeys = [
+        ForeignKey(
+            entity = EditableRouteEntity::class,
+            parentColumns = ["id"],
+            childColumns = ["routeId"],
+            onDelete = ForeignKey.CASCADE
+        )
+    ],
+    indices = [
+        Index(value = ["routeId", "sequence"], unique = true)
+    ]
+)
+data class EditableRouteCheckpointEntity(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0,
+    val routeId: String,
+    val sequence: Int,
+    val latitude: Double,
+    val longitude: Double,
+    val title: String,
+    val iconType: String = "INFO",
+    val announceVoice: Boolean = true,
+    val triggerDistanceMeters: Float = 100f
+)

@@ -169,7 +169,7 @@ class MainActivity : ComponentActivity() {
 
             val darkTheme = when (themeMode) {
                 AppThemeMode.DAY -> false
-                AppThemeMode.NIGHT -> true
+                AppThemeMode.CONTRAST_NIGHT -> true
                 AppThemeMode.AUTO -> if (lightSensor != null) autoDarkTheme else false
             }
             LinienbegleiterTheme(darkTheme = darkTheme) {
@@ -371,6 +371,14 @@ private fun LinienbegleiterApp(
                     followingRouteSource = source
                     followingDirectionId = null
                     screen = AppScreen.FOLLOWING
+                },
+                onToggleThemeMode = {
+                    val nextMode = when (themeMode) {
+                        AppThemeMode.DAY -> AppThemeMode.CONTRAST_NIGHT
+                        AppThemeMode.CONTRAST_NIGHT -> AppThemeMode.DAY
+                        AppThemeMode.AUTO -> if (darkTheme) AppThemeMode.DAY else AppThemeMode.CONTRAST_NIGHT
+                    }
+                    onThemeModeChanged(nextMode)
                 }
             )
             }
@@ -410,15 +418,26 @@ private fun LinienbegleiterApp(
                 onBack = { screen = AppScreen.MAP }
             )
 
-            AppScreen.FOLLOWING -> RouteFollowingScreen(
-                modifier = Modifier.padding(innerPadding),
-                initialCameraPosition = mapCameraPosition,
-                onCameraPositionChanged = { mapCameraPosition = it },
-                routeId = followingRouteId.orEmpty(),
-                source = followingRouteSource,
-                initialDirectionId = followingDirectionId,
-                onBack = { screen = AppScreen.ROUTES }
-            )
+            AppScreen.FOLLOWING -> androidx.compose.runtime.key(themeMode) {
+                RouteFollowingScreen(
+                    modifier = Modifier.padding(innerPadding),
+                    mapStyleUrl = if (darkTheme) OPENFREEMAP_DARK_STYLE else OPENFREEMAP_LIBERTY_STYLE,
+                    initialCameraPosition = mapCameraPosition,
+                    onCameraPositionChanged = { mapCameraPosition = it },
+                    routeId = followingRouteId.orEmpty(),
+                    source = followingRouteSource,
+                    initialDirectionId = followingDirectionId,
+                    onBack = { screen = AppScreen.ROUTES },
+                    onToggleThemeMode = {
+                        val nextMode = when (themeMode) {
+                            AppThemeMode.DAY -> AppThemeMode.CONTRAST_NIGHT
+                            AppThemeMode.CONTRAST_NIGHT -> AppThemeMode.DAY
+                            AppThemeMode.AUTO -> if (darkTheme) AppThemeMode.DAY else AppThemeMode.CONTRAST_NIGHT
+                        }
+                        onThemeModeChanged(nextMode)
+                    }
+                )
+            }
 
             AppScreen.EDITOR -> RouteEditorScreen(
                 modifier = Modifier.padding(innerPadding),
@@ -533,8 +552,18 @@ private fun SettingsScreen(
         ) {
             Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text("Экран и освещение", style = MaterialTheme.typography.titleMedium, color = HamburgTransitPalette.HarborNavy)
-                TextButton(onClick = { onThemeModeChanged(when (themeMode) { AppThemeMode.AUTO -> AppThemeMode.DAY; AppThemeMode.DAY -> AppThemeMode.NIGHT; AppThemeMode.NIGHT -> AppThemeMode.AUTO }) }) {
-                    Text("Режим: ${when (themeMode) { AppThemeMode.AUTO -> "Авто (датчик)"; AppThemeMode.DAY -> "День"; AppThemeMode.NIGHT -> "Ночь" }} · изменить")
+                TextButton(onClick = {
+                    onThemeModeChanged(when (themeMode) {
+                        AppThemeMode.AUTO -> AppThemeMode.DAY
+                        AppThemeMode.DAY -> AppThemeMode.CONTRAST_NIGHT
+                        AppThemeMode.CONTRAST_NIGHT -> AppThemeMode.AUTO
+                    })
+                }) {
+                    Text("Режим оформления: ${when (themeMode) {
+                        AppThemeMode.AUTO -> "Авто (датчик освещения)"
+                        AppThemeMode.DAY -> "День (светлый)"
+                        AppThemeMode.CONTRAST_NIGHT -> "Контрастный (OLED)"
+                    }} · Изменить")
                 }
                 TextButton(onClick = { onKeepScreenOnChanged(!keepScreenOn) }) { Text("Не выключать экран: ${if (keepScreenOn) "включено" else "выключено"}") }
             }

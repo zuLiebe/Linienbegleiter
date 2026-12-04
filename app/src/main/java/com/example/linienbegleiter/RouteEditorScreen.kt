@@ -34,6 +34,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
@@ -61,12 +62,14 @@ import com.example.linienbegleiter.data.routes.EditableRoutePoint
 import com.example.linienbegleiter.data.routes.EditableRouteRepository
 import com.example.linienbegleiter.data.routes.EditableRouteStop
 import com.example.linienbegleiter.data.routes.RouteCoordinate
+import com.example.linienbegleiter.data.routes.RouteDraftCheckpoint
 import com.example.linienbegleiter.data.routes.RouteDraftStop
 import com.example.linienbegleiter.data.routes.RouteFollowSource
 import com.example.linienbegleiter.data.routes.RouteSectionSelection
 import com.example.linienbegleiter.data.routes.createRouteDirections
 import com.example.linienbegleiter.data.routes.createRouteSectionEditSession
 import com.example.linienbegleiter.data.routes.deleteRouteSection
+import com.example.linienbegleiter.data.routes.rollElasticRouteLine
 import com.example.linienbegleiter.data.routes.directionDescription
 import com.example.linienbegleiter.data.routes.initialBearingDegrees
 import com.example.linienbegleiter.data.routes.mergeRouteSections
@@ -85,14 +88,18 @@ private enum class RouteEditorMode {
     INSERT_POINT,
     EDIT_SECTION,
     ADD_SECTION,
+    FREEHAND_DRAW,
+    FLEXIBLE_ROLL,
     ADD_STOP,
-    MOVE_STOP
+    MOVE_STOP,
+    ADD_CHECKPOINT
 }
 
 private data class RouteEditorDraft(
     val title: String,
     val points: List<EditableRoutePoint>,
     val stops: List<RouteDraftStop>,
+    val checkpoints: List<RouteDraftCheckpoint> = emptyList(),
     val routeColorArgb: Int,
     val routeLineWidth: Float
 )
@@ -193,6 +200,12 @@ fun RouteEditorScreen(
     var hasConfirmedDirection by remember(routeId, source) { mutableStateOf(false) }
     var showDirectionDialog by remember { mutableStateOf(false) }
     var isDirectionDirty by remember(routeId, source) { mutableStateOf(false) }
+    var showCheckpointDialog by remember { mutableStateOf(false) }
+    var pendingCheckpointPosition by remember { mutableStateOf<LatLng?>(null) }
+    var checkpointTitle by remember { mutableStateOf("") }
+    var checkpointIconType by remember { mutableStateOf("TURN_RIGHT") }
+    var checkpointAnnounceVoice by remember { mutableStateOf(true) }
+    var checkpointTriggerDistance by remember { mutableFloatStateOf(100f) }
 
     val undoHistory = remember(routeId, source) { mutableStateListOf<RouteEditorDraft>() }
     val redoHistory = remember(routeId, source) { mutableStateListOf<RouteEditorDraft>() }
@@ -378,6 +391,8 @@ fun RouteEditorScreen(
 
     BackHandler(enabled = true) { requestExit() }
 
+    var rollTouchPoint by remember { mutableStateOf<LatLng?>(null) }
+
     val currentDraft = draft
     if (currentDraft != null) {
         val routePoints = currentDraft.points.mapIndexed { index, point ->
@@ -401,6 +416,9 @@ fun RouteEditorScreen(
             }
         val selectedSectionCenter = selectedRouteSection
             ?.let { routeCoordinateAtDistance(currentDraft.points, it.centerDistanceMeters) }
+            ?.let { LatLng(it.latitude, it.longitude) }
+        val selectedSectionEnd = selectedRouteSection
+            ?.let { routeCoordinateAtDistance(currentDraft.points, it.endDistanceMeters) }
             ?.let { LatLng(it.latitude, it.longitude) }
         val directionEndStopIndex = if (currentDraft.stops.isEmpty()) {
             null
@@ -457,6 +475,10 @@ fun RouteEditorScreen(
             }
 
             Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
+                val totalDistMeters = routeTotalDistanceMeters(currentDraft.points)
+                val totalDistKm = totalDistMeters / 1000.0
+                val estMinutes = kotlin.math.round((totalDistKm / 30.0 * 60.0)).toInt()
+
                 MapScreen(
                     modifier = Modifier.fillMaxSize(),
                     initialCameraPosition = camera,
@@ -511,19 +533,37 @@ fun RouteEditorScreen(
                             lastSectionDragTarget = null
                             errorMessage = null
                         }
+                        RouteEditorMode.FLEXIBLE_ROLL -> { hit ->
+                            rollTouchPoint = hit.position
+                            val selection = selectRouteSection(
+                                points = currentDraft.points,
+                                segmentSequence = hit.sequence,
+                                segmentFraction = hit.fraction,
+                                radiusMeters = 120.0
+                            )
+                            if (selection != null) {
+                                selectedRouteSection = selection
+                            }
+                            editorStatusMessage = "Зажмите и тяните валик для раскатки линии."
+                        }
                         else -> null
                     },
-                    selectedRouteSectionCenter = if (mode == RouteEditorMode.EDIT_SECTION) {
+                    selectedRouteSectionCenter = if (mode == RouteEditorMode.EDIT_SECTION || mode == RouteEditorMode.FLEXIBLE_ROLL) {
                         selectedSectionCenter
                     } else {
                         null
                     },
-                    selectedRouteSectionPoints = if (mode == RouteEditorMode.EDIT_SECTION) {
+                    selectedRouteSectionEnd = if (mode == RouteEditorMode.EDIT_SECTION) {
+                        selectedSectionEnd
+                    } else {
+                        null
+                    },
+                    selectedRouteSectionPoints = if (mode == RouteEditorMode.EDIT_SECTION || mode == RouteEditorMode.FLEXIBLE_ROLL) {
                         selectedSectionCoordinates
                     } else {
                         emptyList()
                     },
-                    previewRouteSectionPoints = if (mode == RouteEditorMode.EDIT_SECTION) {
+                    previewRouteSectionPoints = if (mode == RouteEditorMode.EDIT_SECTION || mode == RouteEditorMode.FLEXIBLE_ROLL) {
                         previewSectionCoordinates
                     } else {
                         emptyList()
@@ -535,6 +575,14 @@ fun RouteEditorScreen(
                             val target = RouteCoordinate(position.latitude, position.longitude)
                             lastSectionDragTarget = target
                             previewSectionPoints = selectedSectionEditSession.preview(target)
+                        }
+                    } else if (mode == RouteEditorMode.FLEXIBLE_ROLL && rollTouchPoint != null) {
+                        { position ->
+                            val touch = rollTouchPoint!!
+                            val touchCoord = RouteCoordinate(touch.latitude, touch.longitude)
+                            val targetCoord = RouteCoordinate(position.latitude, position.longitude)
+                            lastSectionDragTarget = targetCoord
+                            previewSectionPoints = rollElasticRouteLine(currentDraft.points, touchCoord, targetCoord, 120.0)
                         }
                     } else {
                         null
@@ -549,6 +597,16 @@ fun RouteEditorScreen(
                                 applyEdit { value -> value.copy(points = movedPoints) }
                             }
                         }
+                    } else if (mode == RouteEditorMode.FLEXIBLE_ROLL) {
+                        {
+                            val movedPoints = previewSectionPoints
+                            previewSectionPoints = null
+                            lastSectionDragTarget = null
+                            rollTouchPoint = null
+                            if (movedPoints != null && movedPoints.isNotEmpty() && movedPoints != currentDraft.points) {
+                                applyEdit { value -> value.copy(points = movedPoints) }
+                            }
+                        }
                     } else {
                         null
                     },
@@ -559,6 +617,55 @@ fun RouteEditorScreen(
                         }
                     } else {
                         null
+                    },
+                    onRouteSectionEndDrag = if (
+                        mode == RouteEditorMode.EDIT_SECTION && selectedSectionEditSession != null
+                    ) {
+                        { position ->
+                            val target = RouteCoordinate(position.latitude, position.longitude)
+                            lastSectionDragTarget = target
+                            previewSectionPoints = selectedSectionEditSession.previewEnd(target)
+                        }
+                    } else {
+                        null
+                    },
+                    onRouteSectionEndDragEnd = if (mode == RouteEditorMode.EDIT_SECTION) {
+                        {
+                            val movedPoints = lastSectionDragTarget
+                                ?.let { target -> selectedSectionEditSession?.commitEnd(target) }
+                            previewSectionPoints = null
+                            lastSectionDragTarget = null
+                            if (movedPoints != null && movedPoints != currentDraft.points) {
+                                applyEdit { value -> value.copy(points = movedPoints) }
+                            }
+                        }
+                    } else {
+                        null
+                    },
+                    onRouteSectionEndDragCancel = if (mode == RouteEditorMode.EDIT_SECTION) {
+                        {
+                            previewSectionPoints = null
+                            lastSectionDragTarget = null
+                        }
+                    } else {
+                        null
+                    },
+                    directionDrawingEnabled = mode == RouteEditorMode.FREEHAND_DRAW,
+                    onDirectionDrawn = { drawnPoints ->
+                        if (mode == RouteEditorMode.FREEHAND_DRAW && drawnPoints.size >= 2) {
+                            val startSeq = currentDraft.points.size
+                            val newPoints = drawnPoints.mapIndexed { index, pt ->
+                                EditableRoutePoint(
+                                    sequence = startSeq + index,
+                                    latitude = pt.latitude,
+                                    longitude = pt.longitude
+                                )
+                            }
+                            applyEdit { value ->
+                                value.copy(points = value.points + newPoints)
+                            }
+                            editorStatusMessage = "Добавлено ${newPoints.size} точек свободной чертёжки."
+                        }
                     },
                     onMapTap = { position ->
                         when (mode) {
@@ -601,6 +708,19 @@ fun RouteEditorScreen(
                                         )
                                     )
                                 }
+                            }
+
+                            RouteEditorMode.FREEHAND_DRAW -> Unit
+                            RouteEditorMode.FLEXIBLE_ROLL -> Unit
+
+                            RouteEditorMode.ADD_CHECKPOINT -> {
+                                pendingCheckpointPosition = position
+                                checkpointTitle = ""
+                                checkpointIconType = "TURN_RIGHT"
+                                checkpointAnnounceVoice = true
+                                checkpointTriggerDistance = 100f
+                                showCheckpointDialog = true
+                                mode = RouteEditorMode.SELECT
                             }
 
                             RouteEditorMode.ADD_STOP -> {
@@ -727,11 +847,41 @@ fun RouteEditorScreen(
                             errorMessage = null
                         }
                         RouteEditorDockButton(
+                            icon = "✏️",
+                            label = "Свободное рисование пальцем",
+                            selected = mode == RouteEditorMode.FREEHAND_DRAW
+                        ) {
+                            mode = RouteEditorMode.FREEHAND_DRAW
+                            selectedRouteSection = null
+                            previewSectionPoints = null
+                            errorMessage = null
+                        }
+                        RouteEditorDockButton(
+                            icon = "🖐️",
+                            label = "Гибкий валик (раскатывание траектории)",
+                            selected = mode == RouteEditorMode.FLEXIBLE_ROLL
+                        ) {
+                            mode = RouteEditorMode.FLEXIBLE_ROLL
+                            selectedRouteSection = null
+                            previewSectionPoints = null
+                            errorMessage = null
+                        }
+                        RouteEditorDockButton(
                             icon = "H",
                             label = "Добавить остановку",
                             selected = mode == RouteEditorMode.ADD_STOP
                         ) {
                             mode = RouteEditorMode.ADD_STOP
+                            selectedRouteSection = null
+                            previewSectionPoints = null
+                            errorMessage = null
+                        }
+                        RouteEditorDockButton(
+                            icon = "🚩",
+                            label = "Добавить контрольную точку (подсказку)",
+                            selected = mode == RouteEditorMode.ADD_CHECKPOINT
+                        ) {
+                            mode = RouteEditorMode.ADD_CHECKPOINT
                             selectedRouteSection = null
                             previewSectionPoints = null
                             errorMessage = null
@@ -834,7 +984,10 @@ fun RouteEditorScreen(
                     RouteEditorMode.MOVE_POINT -> "Коснитесь карты, чтобы перенести выбранную точку."
                     RouteEditorMode.INSERT_POINT -> "Коснитесь линии, чтобы вставить точку."
                     RouteEditorMode.ADD_SECTION -> "Коснитесь карты, чтобы продолжить маршрут."
+                    RouteEditorMode.FREEHAND_DRAW -> "Проведите пальцем по карте для свободного черчения линии."
+                    RouteEditorMode.FLEXIBLE_ROLL -> "Валик: зажмите и тяните линию пальцем для упругой раскатки траектории."
                     RouteEditorMode.ADD_STOP -> "Коснитесь карты, чтобы поставить остановку."
+                    RouteEditorMode.ADD_CHECKPOINT -> "Коснитесь карты, чтобы поставить контрольную точку (подсказку)."
                     RouteEditorMode.MOVE_STOP -> "Коснитесь карты, чтобы перенести остановку."
                     RouteEditorMode.SELECT -> if (selectedPointSequence == null) {
                         "Выберите инструмент на боковой панели."
@@ -842,6 +995,44 @@ fun RouteEditorScreen(
                         "Выбрана точка " + (selectedPointSequence!! + 1) + "."
                     }
                 }
+
+                Surface(
+                    modifier = Modifier
+                        .align(Alignment.TopCenter)
+                        .padding(top = 10.dp),
+                    shape = RoundedCornerShape(18.dp),
+                    color = androidx.compose.ui.graphics.Color(0xFF0F172A).copy(alpha = 0.92f),
+                    contentColor = androidx.compose.ui.graphics.Color.White,
+                    border = BorderStroke(1.5.dp, androidx.compose.ui.graphics.Color(0xFF38BDF8)),
+                    tonalElevation = 6.dp
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Text("📐", fontSize = 14.sp)
+                        Text(
+                            text = "%.1f км".format(totalDistKm),
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.Bold,
+                            color = androidx.compose.ui.graphics.Color(0xFF38BDF8)
+                        )
+                        Text("•", color = androidx.compose.ui.graphics.Color(0xFF64748B))
+                        Text(
+                            text = "⏱ ~$estMinutes мин",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = androidx.compose.ui.graphics.Color(0xFFCBD5E1)
+                        )
+                        Text("•", color = androidx.compose.ui.graphics.Color(0xFF64748B))
+                        Text(
+                            text = "🚏 ${currentDraft.stops.size} ост.",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = androidx.compose.ui.graphics.Color(0xFF60A5FA)
+                        )
+                    }
+                }
+
                 Surface(
                     modifier = Modifier
                         .align(Alignment.BottomCenter)
@@ -1267,6 +1458,79 @@ fun RouteEditorScreen(
                 TextButton(onClick = { showDirectionDialog = false }) {
                     Text("Позже")
                 }
+            }
+        )
+    }
+
+    if (showCheckpointDialog) {
+        AlertDialog(
+            onDismissRequest = { showCheckpointDialog = false },
+            containerColor = MaterialTheme.colorScheme.surface,
+            tonalElevation = 12.dp,
+            shape = RoundedCornerShape(28.dp),
+            title = { Text("Контрольная точка / Подсказка") },
+            text = {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Text("Выберите иконку подсказки:")
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        listOf(
+                            "TURN_RIGHT" to "↪️",
+                            "TURN_LEFT" to "↩️",
+                            "WARNING" to "⚠️",
+                            "TRAFFIC_LIGHT" to "🚦",
+                            "INFO" to "ℹ️"
+                        ).forEach { (type, icon) ->
+                            OutlinedButton(
+                                onClick = { checkpointIconType = type },
+                                modifier = Modifier.weight(1f),
+                                border = if (checkpointIconType == type) BorderStroke(2.dp, MaterialTheme.colorScheme.primary) else null
+                            ) {
+                                Text(icon, fontSize = 16.sp)
+                            }
+                        }
+                    }
+                    OutlinedTextField(
+                        value = checkpointTitle,
+                        onValueChange = { checkpointTitle = it },
+                        label = { Text("Текст подсказки") },
+                        placeholder = { Text("Например: Поворот направо на улицу...") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        val pos = pendingCheckpointPosition ?: return@TextButton
+                        val newCheckpoint = RouteDraftCheckpoint(
+                            sequence = currentDraft?.checkpoints?.size ?: 0,
+                            latitude = pos.latitude,
+                            longitude = pos.longitude,
+                            title = checkpointTitle.trim().ifEmpty { "Подсказка" },
+                            iconType = checkpointIconType,
+                            announceVoice = checkpointAnnounceVoice,
+                            triggerDistanceMeters = checkpointTriggerDistance
+                        )
+                        applyEdit { value ->
+                            value.copy(checkpoints = value.checkpoints + newCheckpoint)
+                        }
+                        showCheckpointDialog = false
+                        mode = RouteEditorMode.SELECT
+                        editorStatusMessage = "Добавлена контрольная точка «${newCheckpoint.title}»"
+                    }
+                ) { Text("Добавить") }
+            },
+            dismissButton = {
+                TextButton(onClick = { showCheckpointDialog = false }) { Text("Отмена") }
             }
         )
     }

@@ -5,7 +5,7 @@ import android.content.Context
 enum class AppThemeMode {
     AUTO,
     DAY,
-    NIGHT
+    CONTRAST_NIGHT
 }
 
 object AppPreferences {
@@ -23,7 +23,8 @@ object AppPreferences {
 
     fun themeMode(context: Context): AppThemeMode =
         runCatching {
-            AppThemeMode.valueOf(preferences(context).getString(KEY_THEME_MODE, null) ?: "AUTO")
+            val saved = preferences(context).getString(KEY_THEME_MODE, null)
+            if (saved == "NIGHT") AppThemeMode.CONTRAST_NIGHT else AppThemeMode.valueOf(saved ?: "AUTO")
         }.getOrDefault(AppThemeMode.AUTO)
 
     fun setThemeMode(context: Context, mode: AppThemeMode) {

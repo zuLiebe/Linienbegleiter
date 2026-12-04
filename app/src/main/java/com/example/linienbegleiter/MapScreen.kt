@@ -196,11 +196,15 @@ fun MapScreen(
     onRouteSegmentTap: ((MapRouteSegmentHit) -> Unit)? = null,
     onStopTap: ((MapRouteStop) -> Unit)? = null,
     selectedRouteSectionCenter: LatLng? = null,
+    selectedRouteSectionEnd: LatLng? = null,
     selectedRouteSectionPoints: List<MapRoutePoint> = emptyList(),
     previewRouteSectionPoints: List<MapRoutePoint> = emptyList(),
     onRouteSectionDrag: ((LatLng) -> Unit)? = null,
     onRouteSectionDragEnd: (() -> Unit)? = null,
     onRouteSectionDragCancel: (() -> Unit)? = null,
+    onRouteSectionEndDrag: ((LatLng) -> Unit)? = null,
+    onRouteSectionEndDragEnd: (() -> Unit)? = null,
+    onRouteSectionEndDragCancel: (() -> Unit)? = null,
     followCurrentPosition: Boolean = false,
     recenterToken: Int = 0,
     onUserMapGesture: (() -> Unit)? = null,
@@ -214,7 +218,8 @@ fun MapScreen(
     directionPoints: List<MapRoutePoint> = emptyList(),
     onDirectionDrawn: (List<MapRoutePoint>) -> Unit = {},
     onFollowRoute: ((String, RouteFollowSource) -> Unit)? = null,
-    currentSpeedMetersPerSecond: Float? = null
+    currentSpeedMetersPerSecond: Float? = null,
+    onToggleThemeMode: (() -> Unit)? = null
 ) {
     val context = LocalContext.current
     val database = remember(context) { RecordingDatabase.getInstance(context) }
@@ -314,14 +319,19 @@ fun MapScreen(
     var selectedMapStop by remember { mutableStateOf<MapRouteStop?>(null) }
     var projectedStopMarkers by remember { mutableStateOf(emptyList<ProjectedMapStop>()) }
     var projectedRouteSectionHandle by remember { mutableStateOf<ProjectedMapCoordinate?>(null) }
+    var projectedRouteSectionEndHandle by remember { mutableStateOf<ProjectedMapCoordinate?>(null) }
     val latestMapStopItems = rememberUpdatedState(buildMapStopOverlayItems(recordingStops, routeStops))
     val latestRouteSectionCenter = rememberUpdatedState(selectedRouteSectionCenter)
+    val latestRouteSectionEnd = rememberUpdatedState(selectedRouteSectionEnd)
     val latestOnMapTap = rememberUpdatedState(onMapTap)
     val latestOnRoutePointTap = rememberUpdatedState(onRoutePointTap)
     val latestOnRouteSegmentTap = rememberUpdatedState(onRouteSegmentTap)
     val latestOnRouteSectionDrag = rememberUpdatedState(onRouteSectionDrag)
     val latestOnRouteSectionDragEnd = rememberUpdatedState(onRouteSectionDragEnd)
     val latestOnRouteSectionDragCancel = rememberUpdatedState(onRouteSectionDragCancel)
+    val latestOnRouteSectionEndDrag = rememberUpdatedState(onRouteSectionEndDrag)
+    val latestOnRouteSectionEndDragEnd = rememberUpdatedState(onRouteSectionEndDragEnd)
+    val latestOnRouteSectionEndDragCancel = rememberUpdatedState(onRouteSectionEndDragCancel)
     val latestRoutePoints = rememberUpdatedState(routePoints)
     val latestRouteStops = rememberUpdatedState(routeStops)
     val latestRecordingStops = rememberUpdatedState(recordingStops)
@@ -444,9 +454,13 @@ fun MapScreen(
             val pixel = map.projection.toScreenLocation(center)
             ProjectedMapCoordinate(pixel.x, pixel.y)
         }
+        projectedRouteSectionEndHandle = latestRouteSectionEnd.value?.let { endCoord ->
+            val pixel = map.projection.toScreenLocation(endCoord)
+            ProjectedMapCoordinate(pixel.x, pixel.y)
+        }
     }
 
-    LaunchedEffect(styleLoaded, latestMapStopItems.value, selectedRouteSectionCenter) {
+    LaunchedEffect(styleLoaded, latestMapStopItems.value, selectedRouteSectionCenter, selectedRouteSectionEnd) {
         mapLibreMap?.let(::updateProjectedStopMarkers)
     }
 
@@ -650,20 +664,26 @@ fun MapScreen(
         }
     }
 
-    LaunchedEffect(styleLoaded, routeColorArgb, routeLineWidth) {
+    LaunchedEffect(styleLoaded, routeColorArgb, routeLineWidth, mapStyleUrl) {
         val style = mapLibreMap?.style ?: return@LaunchedEffect
-        val color = RouteColorPalette.toMapLibreColor(
+        val isDarkStyle = mapStyleUrl == OPENFREEMAP_DARK_STYLE
+        val colorArgb = if (isDarkStyle && routeColorArgb == null) {
+            0xFF00F0FF.toInt()
+        } else {
             routeColorArgb ?: DEFAULT_ROUTE_COLOR_ARGB
-        )
+        }
+        val colorHex = RouteColorPalette.toMapLibreColor(colorArgb)
+        val outlineColor = if (isDarkStyle) "#000000" else "#FFFFFF"
         style.getLayer(ROUTE_OUTLINE_LAYER_ID)?.setProperties(
+            PropertyFactory.lineColor(outlineColor),
             PropertyFactory.lineWidth(routeLineWidth + ROUTE_OUTLINE_EXTRA_WIDTH)
         )
         style.getLayer(ROUTE_LAYER_ID)?.setProperties(
-            PropertyFactory.lineColor(color),
+            PropertyFactory.lineColor(colorHex),
             PropertyFactory.lineWidth(routeLineWidth)
         )
         style.getLayer(ROUTE_POINTS_LAYER_ID)?.setProperties(
-            PropertyFactory.circleColor(color)
+            PropertyFactory.circleColor(colorHex)
         )
         style.getLayer(SELECTED_ROUTE_SECTION_LAYER_ID)?.setProperties(
             PropertyFactory.lineWidth(routeLineWidth + 7f)
@@ -1108,6 +1128,7 @@ fun MapScreen(
                                         PropertyFactory.lineColor("#F3A847"),
                                         PropertyFactory.lineWidth(routeLineWidth + 7f),
                                         PropertyFactory.lineOpacity(0.88f),
+                                        PropertyFactory.lineDasharray(arrayOf(3f, 3f)),
                                         PropertyFactory.lineCap("round"),
                                         PropertyFactory.lineJoin("round")
                                     )
@@ -1120,6 +1141,7 @@ fun MapScreen(
                                         PropertyFactory.lineColor("#C8102E"),
                                         PropertyFactory.lineWidth(routeLineWidth + 2f),
                                         PropertyFactory.lineOpacity(0.96f),
+                                        PropertyFactory.lineDasharray(arrayOf(3f, 3f)),
                                         PropertyFactory.lineCap("round"),
                                         PropertyFactory.lineJoin("round")
                                     )
@@ -1231,6 +1253,8 @@ fun MapScreen(
                 RouteSectionDragHandle(
                     screenX = projectedHandle.x,
                     screenY = projectedHandle.y,
+                    handleIcon = "⋮",
+                    borderColor = Color(0xFFF3A847),
                     onDragTo = { x, y ->
                         mapLibreMap?.projection
                             ?.fromScreenLocation(PointF(x, y))
@@ -1238,6 +1262,26 @@ fun MapScreen(
                     },
                     onDragEnd = { latestOnRouteSectionDragEnd.value?.invoke() },
                     onDragCancel = { latestOnRouteSectionDragCancel.value?.invoke() }
+                )
+            }
+
+            val projectedEndHandle = projectedRouteSectionEndHandle
+            if (selectedRouteSectionEnd != null &&
+                projectedEndHandle != null &&
+                onRouteSectionEndDrag != null
+            ) {
+                RouteSectionDragHandle(
+                    screenX = projectedEndHandle.x,
+                    screenY = projectedEndHandle.y,
+                    handleIcon = "📍",
+                    borderColor = Color(0xFFC8102E),
+                    onDragTo = { x, y ->
+                        mapLibreMap?.projection
+                            ?.fromScreenLocation(PointF(x, y))
+                            ?.let { latestOnRouteSectionEndDrag.value?.invoke(it) }
+                    },
+                    onDragEnd = { latestOnRouteSectionEndDragEnd.value?.invoke() },
+                    onDragCancel = { latestOnRouteSectionEndDragCancel.value?.invoke() }
                 )
             }
 
@@ -1352,6 +1396,21 @@ fun MapScreen(
                         ) {
                             Box(contentAlignment = Alignment.Center) {
                                 Text(if (is3dPerspective) "3D" else "2D", fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                            }
+                        }
+                    }
+
+                    if (onToggleThemeMode != null) {
+                        Surface(
+                            onClick = onToggleThemeMode,
+                            shape = RoundedCornerShape(16.dp),
+                            color = if (mapStyleUrl == OPENFREEMAP_DARK_STYLE) Color(0xFF0F172A) else MaterialTheme.colorScheme.surface.copy(alpha = 0.95f),
+                            contentColor = if (mapStyleUrl == OPENFREEMAP_DARK_STYLE) Color(0xFF38BDF8) else MaterialTheme.colorScheme.onSurface,
+                            tonalElevation = 6.dp,
+                            modifier = Modifier.size(width = 38.dp, height = 38.dp)
+                        ) {
+                            Box(contentAlignment = Alignment.Center) {
+                                Text(if (mapStyleUrl == OPENFREEMAP_DARK_STYLE) "☀️" else "🌙", fontSize = 16.sp)
                             }
                         }
                     }
@@ -1522,6 +1581,8 @@ fun MapScreen(
 private fun RouteSectionDragHandle(
     screenX: Float,
     screenY: Float,
+    handleIcon: String = "⋮",
+    borderColor: Color = Color(0xFFC8102E),
     onDragTo: (Float, Float) -> Unit,
     onDragEnd: () -> Unit,
     onDragCancel: () -> Unit
@@ -1573,13 +1634,13 @@ private fun RouteSectionDragHandle(
                 }
                 .size(56.dp)
                 .background(Color.White, CircleShape)
-                .border(3.dp, Color(0xFFC8102E), CircleShape),
+                .border(3.dp, borderColor, CircleShape),
             contentAlignment = Alignment.Center
         ) {
             Text(
-                text = "⋮",
+                text = handleIcon,
                 color = Color(0xFF172B3A),
-                fontSize = 26.sp,
+                fontSize = 22.sp,
                 fontWeight = FontWeight.Bold
             )
         }

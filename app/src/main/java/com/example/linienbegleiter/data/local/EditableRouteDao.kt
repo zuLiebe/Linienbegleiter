@@ -126,11 +126,29 @@ interface EditableRouteDao {
     )
     suspend fun getDirectionStops(directionId: String): List<EditableRouteDirectionStopEntity>
 
+    @Query(
+        "SELECT * FROM editable_route_checkpoints WHERE routeId = :routeId " +
+            "ORDER BY sequence ASC"
+    )
+    suspend fun getCheckpoints(routeId: String): List<EditableRouteCheckpointEntity>
+
+    @Query(
+        "SELECT * FROM editable_route_checkpoints WHERE routeId = :routeId " +
+            "ORDER BY sequence ASC"
+    )
+    fun observeCheckpoints(routeId: String): Flow<List<EditableRouteCheckpointEntity>>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertCheckpoints(entities: List<EditableRouteCheckpointEntity>)
+
     @Query("DELETE FROM editable_route_points WHERE routeId = :routeId")
     suspend fun deletePoints(routeId: String)
 
     @Query("DELETE FROM editable_route_stops WHERE routeId = :routeId")
     suspend fun deleteStops(routeId: String)
+
+    @Query("DELETE FROM editable_route_checkpoints WHERE routeId = :routeId")
+    suspend fun deleteCheckpoints(routeId: String)
 
     @Query("DELETE FROM editable_route_directions WHERE routeId = :routeId")
     suspend fun deleteDirections(routeId: String)

@@ -18,9 +18,10 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         EditableRoutePointEntity::class,
         EditableRouteStopEntity::class,
         EditableRouteDirectionEntity::class,
-        EditableRouteDirectionStopEntity::class
+        EditableRouteDirectionStopEntity::class,
+        EditableRouteCheckpointEntity::class
     ],
-    version = 5,
+    version = 6,
     exportSchema = true
 )
 @TypeConverters(RecordingTypeConverters::class)
@@ -199,6 +200,27 @@ abstract class RecordingDatabase : RoomDatabase() {
             }
         }
 
+        internal val MIGRATION_5_6 = object : Migration(5, 6) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    "CREATE TABLE IF NOT EXISTS editable_route_checkpoints (" +
+                        "id INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, " +
+                        "routeId TEXT NOT NULL, " +
+                        "sequence INTEGER NOT NULL, " +
+                        "latitude REAL NOT NULL, " +
+                        "longitude REAL NOT NULL, " +
+                        "title TEXT NOT NULL, " +
+                        "iconType TEXT NOT NULL DEFAULT 'INFO', " +
+                        "announceVoice INTEGER NOT NULL DEFAULT 1, " +
+                        "triggerDistanceMeters REAL NOT NULL DEFAULT 100.0, " +
+                        "FOREIGN KEY(routeId) REFERENCES editable_routes(id) ON UPDATE NO ACTION ON DELETE CASCADE)"
+                )
+                db.execSQL(
+                    "CREATE UNIQUE INDEX IF NOT EXISTS index_editable_route_checkpoints_routeId_sequence ON editable_route_checkpoints(routeId, sequence)"
+                )
+            }
+        }
+
         @Volatile
         private var instance: RecordingDatabase? = null
 
@@ -208,7 +230,7 @@ abstract class RecordingDatabase : RoomDatabase() {
                     context.applicationContext,
                     RecordingDatabase::class.java,
                     "linienbegleiter.db"
-                ).addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5).build().also { instance = it }
+                ).addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6).build().also { instance = it }
             }
     }
 }
